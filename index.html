@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StoryForge Studio — Printable A4 Comic & Chapter Book Generator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- LEFT STUDIO CONTROLS (Hidden automatically when printing / saving PDF!) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">SF</div>
+        <div>
+          <h1>StoryForge Studio</h1>
+          <p>Printable A4 Comic &amp; Book Generator</p>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">1. Choose Hero World</div>
+        <div class="world-grid" id="worldGrid">
+          <button class="world-btn active" data-world="avengers"><span>🛡️</span>Avengers</button>
+          <button class="world-btn" data-world="mario"><span>🍄</span>Super Mario</button>
+          <button class="world-btn" data-world="ananse"><span>🥁</span>Ananse (GH)</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">2. Storyline Adventure</div>
+        <select id="storylineSelect"></select>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">
+          <span>3. Embedded Learning Topics</span>
+          <span style="color:#94A3B8;font-weight:600;font-size:10px;">Click to toggle</span>
+        </div>
+        <div class="topic-chips" id="topicChips"></div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">4. Personalise Hero Name (Cameo + Award)</div>
+        <input type="text" id="childName" value="Junior Hero" placeholder="Enter your son's name..." />
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">5. Visual Book Style &amp; Length</div>
+        <div class="btn-row-2">
+          <select id="formatSelect">
+            <option value="modern">Modern Black-Gutter Comic</option>
+            <option value="classic">Classic White-Gutter Comic</option>
+            <option value="chapter">8+ Chapter Book</option>
+          </select>
+          <select id="pageCountSelect">
+            <option value="4">6 Pages (Mini)</option>
+            <option value="8" selected>10 Pages (Standard)</option>
+            <option value="12">14 Pages (Extended)</option>
+            <option value="18">20 Pages (Epic)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <label class="toggle-row">
+          <span>Pure Story Mode (hide the word "science")</span>
+          <input type="checkbox" id="pureStoryToggle" checked />
+        </label>
+      </div>
+
+      <div class="btn-stack">
+        <button class="btn btn-primary" id="generateBtn">✨ Generate New Storyline</button>
+        <button class="btn btn-pdf" id="printPdfBtn">🖨️ Print / Save A4 PDF</button>
+        <div class="btn-row-2">
+          <button class="btn btn-secondary" id="surpriseBtn">🎲 Surprise Me!</button>
+          <button class="btn btn-secondary" id="editModeBtn">✏️ Edit Text</button>
+        </div>
+      </div>
+
+      <div class="stats-bar" id="statsBar"></div>
+    </aside>
+
+    <!-- RIGHT LIVE A4 PRINTABLE BOOK PREVIEW -->
+    <main class="workspace" id="bookPreview"></main>
+  </div>
+
+  <script src="story-engine.js"></script>
+  <script src="art-renderer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
