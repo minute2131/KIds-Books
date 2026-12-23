@@ -5,7 +5,8 @@
   const { renderSceneSvg } = window.STORYFORGE_ART;
   const AI = window.STORYFORGE_AI;
 
-  const LS_KEY = "storyforge_gemini_api_key_v1";
+  const LS_KIE_KEY = "storyforge_kie_api_key_v1";
+  const LS_GEMINI_KEY = "storyforge_gemini_api_key_v1";
 
   let state = {
     worldId: "avengers",
@@ -19,9 +20,17 @@
     editMode: false,
     artMode: "realistic",
     artStyle: "cinematic_comic",
-    aiModel: "gemini-3.1-flash-lite-image",
-    apiKey: localStorage.getItem(LS_KEY) || "",
+    aiModel: "kling-4-0/image:2k",
+    kieApiKey: localStorage.getItem(LS_KIE_KEY) || "",
+    geminiApiKey: localStorage.getItem(LS_GEMINI_KEY) || "",
   };
+
+  function isKieModel(m) {
+    return String(m || "").startsWith("kling-") || String(m || "").includes("/");
+  }
+  function getActiveApiKey() {
+    return isKieModel(state.aiModel) ? state.kieApiKey : state.geminiApiKey;
+  }
 
   let currentBook = null;
   let currentSlots = []; // metadata for every paintable art slot in currentBook
@@ -40,7 +49,8 @@
     artModeSelect: document.getElementById("artModeSelect"),
     artStyleSelect: document.getElementById("artStyleSelect"),
     aiModelSelect: document.getElementById("aiModelSelect"),
-    geminiKeyInput: document.getElementById("geminiKeyInput"),
+    apiKeyInput: document.getElementById("apiKeyInput"),
+    apiKeyLink: document.getElementById("apiKeyLink"),
     paintBookBtn: document.getElementById("paintBookBtn"),
     aiProgressWrap: document.getElementById("aiProgressWrap"),
     aiProgressFill: document.getElementById("aiProgressFill"),
@@ -80,8 +90,22 @@
     els.cacheCountLabel.textContent = `Saved AI Panels: ${n}`;
   }
 
+  function syncApiKeyUi() {
+    if (isKieModel(state.aiModel)) {
+      els.apiKeyInput.value = state.kieApiKey;
+      els.apiKeyInput.placeholder = "Paste Kie.ai API key (saved locally only)...";
+      els.apiKeyLink.href = "https://kie.ai/api-key";
+      els.apiKeyLink.textContent = "Get Kie.ai Key ↗";
+    } else {
+      els.apiKeyInput.value = state.geminiApiKey;
+      els.apiKeyInput.placeholder = "Paste Gemini API key (saved locally only)...";
+      els.apiKeyLink.href = "https://aistudio.google.com/apikey";
+      els.apiKeyLink.textContent = "Get Gemini Key ↗";
+    }
+  }
+
   function initControls() {
-    els.geminiKeyInput.value = state.apiKey;
+    syncApiKeyUi();
 
     STORYLINES.forEach((s) => {
       const opt = document.createElement("option");
@@ -132,10 +156,20 @@
 
     els.artModeSelect.addEventListener("change", () => { state.artMode = els.artModeSelect.value; renderBook(); });
     els.artStyleSelect.addEventListener("change", () => { state.artStyle = els.artStyleSelect.value; });
-    els.aiModelSelect.addEventListener("change", () => { state.aiModel = els.aiModelSelect.value; });
-    els.geminiKeyInput.addEventListener("input", () => {
-      state.apiKey = els.geminiKeyInput.value.trim();
-      localStorage.setItem(LS_KEY, state.apiKey);
+    els.aiModelSelect.addEventListener("change", () => {
+      state.aiModel = els.aiModelSelect.value;
+      syncApiKeyUi();
+      showError("");
+    });
+    els.apiKeyInput.addEventListener("input", () => {
+      const val = els.apiKeyInput.value.trim();
+      if (isKieModel(state.aiModel)) {
+        state.kieApiKey = val;
+        localStorage.setItem(LS_KIE_KEY, val);
+      } else {
+        state.geminiApiKey = val;
+        localStorage.setItem(LS_GEMINI_KEY, val);
+      }
       showError("");
     });
 
@@ -309,11 +343,12 @@
         isCover: slot.isCover,
         title: currentBook ? currentBook.title : "",
       });
-      const dataUrl = await AI.generateGeminiImage({
-        apiKey: state.apiKey,
+      const dataUrl = await AI.generateImage({
+        apiKey: getActiveApiKey(),
         model: state.aiModel,
         prompt,
         aspectRatio: slot.aspectRatio,
+        onProgress: (msg) => setSlotLoading(slot.slotId, true, msg),
       });
       await AI.cacheSet(slot.slotKey, dataUrl);
       applyImageToDom(slot.slotId, dataUrl);
@@ -329,9 +364,10 @@
 
   async function paintWholeBook() {
     showError("");
-    if (!state.apiKey) {
-      showError("Paste your Gemini API key above first (free from aistudio.google.com/apikey) to generate brand-new realistic artwork for every panel!");
-      els.geminiKeyInput.focus();
+    if (!getActiveApiKey()) {
+      const providerName = isKieModel(state.aiModel) ? "Kie.ai (kie.ai/api-key)" : "Gemini (aistudio.google.com/apikey)";
+      showError(`Paste your ${providerName} API key above first to generate brand-new realistic artwork for every panel!`);
+      els.apiKeyInput.focus();
       return;
     }
     if (state.artMode !== "realistic") {

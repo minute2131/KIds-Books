@@ -1,8 +1,9 @@
 // StoryForge Realistic AI Art Engine
 // Supports:
 //   1. Built-in Bundled Realistic AI Gallery (instant, works offline & on GitHub Pages with 0 API key)
-//   2. Live Browser-Side Gemini API Realistic Image Generation (Nano Banana 2 Lite / 2.1 / 3)
-//   3. Per-Panel Custom Image Upload & Persistent IndexedDB Caching
+//   2. Live Kie.ai API (kling-4-0/image via /api/v1/jobs/createTask + /api/v1/jobs/recordInfo polling)
+//   3. Live Google Gemini Interactions API (Nano Banana 2 Lite / 2.1 / 3)
+//   4. Per-Panel Custom Image Upload & Persistent IndexedDB Caching
 
 window.STORYFORGE_AI = (function () {
   const DB_NAME = "StoryForgeRealisticArtDB";
@@ -33,16 +34,8 @@ window.STORYFORGE_AI = (function () {
         "assets/gallery/avengers_victory.jpg",
       ],
     },
-    ananse: {
-      cover: null,
-      scenes: {},
-      all: [],
-    },
-    mario: {
-      cover: null,
-      scenes: {},
-      all: [],
-    },
+    ananse: { cover: null, scenes: {}, all: [] },
+    mario: { cover: null, scenes: {}, all: [] },
   };
 
   function getBundledArt(worldId, scene, slotIndex, isCover) {
@@ -52,7 +45,6 @@ window.STORYFORGE_AI = (function () {
     const all = pack.all || [];
     if (!all.length) return null;
     const scenePool = pack.scenes[scene] || [];
-    // Pick scene-matched art for panel 0 of each page, and distinct images from the full pack for panels 1-3 so no two panels on the same page ever repeat!
     const posInPage = Math.abs(slotIndex) % 4;
     if (posInPage === 0 && scenePool.length) {
       return scenePool[Math.floor(Math.abs(slotIndex) / 4) % scenePool.length];
@@ -140,7 +132,6 @@ window.STORYFORGE_AI = (function () {
 
   // 3. Rich, IP-safe cinematic character & scene visual descriptions
   const CHAR_DESCRIPTIONS = {
-    // Avengers-inspired realistic visual descriptions
     ironman: "a sleek high-tech crimson-and-gold metallic armored flying superhero with a glowing cyan circular chest reactor and luminous visor eyes",
     cap: "a courageous blond team-leader superhero in navy-blue tactical armor with a silver star emblem and a gleaming circular red-white-and-blue metal shield",
     spidey: "an agile young masked superhero in a textured red-and-blue web-patterned acrobatic suit with expressive white lens eyes",
@@ -149,7 +140,6 @@ window.STORYFORGE_AI = (function () {
     marvel: "a radiant flying heroine in a crimson-blue-and-gold starlight suit surrounded by warm golden energy glow",
     ultron: "a towering sleek silver-chrome humanoid robot rival with glowing crimson eyes and a red chest core",
 
-    // Super Mario-inspired realistic 3D/cinematic descriptions
     mario: "a joyful, brave mustachioed plumber hero in a bright red cap, red shirt, textured blue denim overalls with brass buttons, and white gloves",
     luigi: "a tall, lean, clever mustachioed brother in an emerald-green cap, green shirt, blue denim overalls, and white gloves",
     peach: "a graceful blonde storybook princess in a flowing blush-pink silk gown with a sparkling golden crown",
@@ -157,7 +147,6 @@ window.STORYFORGE_AI = (function () {
     toad: "a tiny energetic woodland scout wearing a royal-blue vest and a big white mushroom-shaped cap dotted with red spots",
     bowser: "a colossal spiky-shelled dragon-turtle king with a fiery red mane, horned crown, and golden armoured belly plates",
 
-    // Authentic Ghanaian Human Kwaku Ananse descriptions (Big tummy + Okonore Yaa!)
     ananse: "Kwaku Ananse as a charismatic, warm Ghanaian human man in his 40s with rich dark-brown skin, an unmistakably big round belly, expressive smiling eyes, wearing a richly woven gold-green-and-crimson Ashanti Kente cloth draped over his shoulder and a matching Kente cap",
     okonore: "Okonore Yaa, a warm, wise Ghanaian woman wearing an elegant emerald-green traditional dress, woven Ashanti Kente waist wrap, and a matching emerald-and-gold headtie",
     ntikuma: "Ntikuma, an observant 9-year-old Ghanaian boy in a bright cobalt-blue traditional tunic with golden trim carrying a small wooden notebook",
@@ -188,7 +177,7 @@ window.STORYFORGE_AI = (function () {
       "Masterpiece gallery-quality children's storybook oil painting, warm luminous lighting, rich realistic brushwork, lifelike expressive faces, sweeping atmospheric background. STRICTLY NO text, NO speech bubbles, NO words anywhere.",
   };
 
-  function buildPrompt({ worldId, scene, chars, caption, contextText, styleId, isCover, title }) {
+  function buildPrompt({ worldId, scene, chars, caption, contextText, styleId, isCover }) {
     const style = STYLE_PROMPTS[styleId] || STYLE_PROMPTS.cinematic_comic;
     const worldSetting =
       worldId === "ananse"
@@ -216,47 +205,163 @@ window.STORYFORGE_AI = (function () {
     return `${style} ${worldSetting} Scene location: ${sceneDesc}. Characters in frame: ${charList}. Story moment being depicted visually: ${caption}. ${cleanAction}. Leave slightly calmer open sky or upper corners so comic speech balloons can sit cleanly near the top without covering the characters' faces. Remember: ZERO text, ZERO speech bubbles, ZERO letters in the generated image.`;
   }
 
-  // 4. Call Google Gemini Interactions API (Nano Banana 2 Lite / 2.1 / 3) directly from browser
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Try to convert remote HTTPS image URL to a persistent base64 Data URL for offline IndexedDB caching & crisp PDF printing
+  async function tryUrlToDataUrl(url) {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return url;
+      const blob = await resp.blob();
+      return await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result || url);
+        reader.onerror = () => resolve(url);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      // If remote CDN omits CORS headers, direct HTTPS URL still renders & prints cleanly in <img>!
+      return url;
+    }
+  }
+
+  // 4A. Kie.ai Asynchronous Image Generation (POST /api/v1/jobs/createTask -> GET /api/v1/jobs/recordInfo?taskId=...)
+  async function generateKieImage({ apiKey, modelSpec, prompt, aspectRatio, onProgress }) {
+    const cleanKey = (apiKey || "").trim();
+    if (!cleanKey) {
+      throw new Error("Please paste your Kie.ai API key in the sidebar first (from kie.ai/api-key).");
+    }
+
+    // Parse modelSpec e.g. "kling-4-0/image:2k" or "kling-4-0/image:1k"
+    const [modelName, resPart] = (modelSpec || "kling-4-0/image:2k").split(":");
+    const resolution = resPart || "2k";
+
+    const createUrl = "https://api.kie.ai/api/v1/jobs/createTask";
+    let createResp;
+    try {
+      createResp = await fetch(createUrl, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${cleanKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: modelName,
+          input: {
+            prompt,
+            resolution,
+            aspect_ratio: aspectRatio || "16:9",
+          },
+        }),
+      });
+    } catch (netErr) {
+      throw new Error(
+        `Could not reach api.kie.ai directly from browser (${netErr.message}). If Kie.ai blocks browser CORS on GitHub Pages, check your network or run locally via the Mac launcher.`
+      );
+    }
+
+    const createJson = await createResp.json().catch(() => ({}));
+    if (!createResp.ok || (createJson.code && createJson.code !== 200)) {
+      const errMsg = createJson.msg || createJson.message || createJson?.error?.message || `HTTP ${createResp.status}`;
+      throw new Error(`Kie.ai createTask error: ${errMsg}`);
+    }
+
+    const taskId = createJson?.data?.taskId || createJson?.taskId;
+    if (!taskId) {
+      throw new Error("Kie.ai did not return a taskId. Check your API key and credit balance.");
+    }
+
+    // Poll recordInfo until state === "success" or "fail"
+    const pollUrl = `https://api.kie.ai/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`;
+    const maxAttempts = 60; // ~2.5 minutes max
+    const startTs = Date.now();
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      await sleep(attempt === 1 ? 2000 : 2500);
+      const elapsedSec = Math.round((Date.now() - startTs) / 1000);
+      if (onProgress) onProgress(`Kling 4.0 painting (${elapsedSec}s)...`);
+
+      const pollResp = await fetch(pollUrl, {
+        method: "GET",
+        headers: {
+          "Authorization": `Bearer ${cleanKey}`,
+        },
+      });
+      const pollJson = await pollResp.json().catch(() => ({}));
+      if (!pollResp.ok || (pollJson.code && pollJson.code !== 200)) {
+        const errMsg = pollJson.msg || pollJson.message || `HTTP ${pollResp.status}`;
+        throw new Error(`Kie.ai status check error: ${errMsg}`);
+      }
+
+      const d = pollJson.data || pollJson;
+      const st = String(d.state || d.task_status || d.status || "").toLowerCase();
+
+      if (st === "success" || st === "succeeded" || st === "completed") {
+        let parsed = d.resultJson;
+        if (typeof parsed === "string" && parsed.trim()) {
+          try {
+            parsed = JSON.parse(parsed);
+          } catch {
+            parsed = {};
+          }
+        }
+        const imageUrl =
+          (parsed && Array.isArray(parsed.resultUrls) && parsed.resultUrls[0]) ||
+          (parsed && Array.isArray(parsed.images) && (parsed.images[0]?.url || parsed.images[0])) ||
+          (parsed && parsed.url) ||
+          (Array.isArray(d.resultUrls) && d.resultUrls[0]) ||
+          d.imageUrl ||
+          null;
+
+        if (!imageUrl) {
+          throw new Error("Kie.ai task succeeded but returned no image URL in resultJson.");
+        }
+        if (onProgress) onProgress("Saving realistic image...");
+        return await tryUrlToDataUrl(imageUrl);
+      }
+
+      if (st === "fail" || st === "failed" || st === "error") {
+        throw new Error(`Kie.ai generation failed: ${d.failMsg || d.failCode || d.error || "Unknown error"}`);
+      }
+    }
+
+    throw new Error("Kie.ai image generation timed out after 2.5 minutes. Try again!");
+  }
+
+  // 4B. Google Gemini Interactions API (Nano Banana 2 Lite / 2.1 / 3)
   async function generateGeminiImage({ apiKey, model, prompt, aspectRatio }) {
     const cleanKey = (apiKey || "").trim();
     if (!cleanKey) {
-      throw new Error("Please paste your Gemini API key in the sidebar first (free from aistudio.google.com/apikey).");
+      throw new Error("Please paste your Gemini API key in the sidebar first (from aistudio.google.com/apikey).");
     }
 
     const endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions";
-    const body = {
-      model: model || "gemini-3.1-flash-lite-image",
-      input: prompt,
-      response_modalities: ["image"],
-      response_format: {
-        type: "image",
-        aspect_ratio: aspectRatio || "16:9",
-        image_size: "1K",
-      },
-    };
-
     const resp = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-goog-api-key": cleanKey,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        model: model || "gemini-3.1-flash-lite-image",
+        input: prompt,
+        response_modalities: ["image"],
+        response_format: {
+          type: "image",
+          aspect_ratio: aspectRatio || "16:9",
+          image_size: "1K",
+        },
+      }),
     });
 
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const apiMsg = json?.error?.message || json?.message || `HTTP ${resp.status}`;
-      if (resp.status === 400 || resp.status === 403 || resp.status === 404) {
-        throw new Error(`Gemini API (${model}): ${apiMsg}`);
-      }
-      if (resp.status === 429) {
-        throw new Error(`Rate limit reached on ${model}. Wait a few seconds or switch to Nano Banana 2 Lite.`);
-      }
-      throw new Error(`Gemini API Error (${resp.status}): ${apiMsg}`);
+      throw new Error(`Gemini API (${model}): ${apiMsg}`);
     }
 
-    // Parse Interactions API response (steps -> content -> image, or outputs -> image)
     let imgData = null;
     let mimeType = "image/jpeg";
 
@@ -284,8 +389,15 @@ window.STORYFORGE_AI = (function () {
     if (!imgData) {
       throw new Error("Gemini returned no image for this prompt. Try regenerating or switching model.");
     }
-
     return `data:${mimeType};base64,${imgData}`;
+  }
+
+  // Unified Dispatcher
+  async function generateImage({ apiKey, model, prompt, aspectRatio, onProgress }) {
+    if (String(model).startsWith("kling-") || String(model).includes("/")) {
+      return await generateKieImage({ apiKey, modelSpec: model, prompt, aspectRatio, onProgress });
+    }
+    return await generateGeminiImage({ apiKey, model, prompt, aspectRatio });
   }
 
   return {
@@ -295,6 +407,8 @@ window.STORYFORGE_AI = (function () {
     cacheClearAll,
     cacheCount,
     buildPrompt,
+    generateImage,
+    generateKieImage,
     generateGeminiImage,
   };
 })();
