@@ -7,6 +7,34 @@
 
   const LS_KIE_KEY = "storyforge_kie_api_key_v1";
   const LS_GEMINI_KEY = "storyforge_gemini_api_key_v1";
+  const LS_POS_KEY = "storyforge_bubble_positions_v1";
+
+  let bubblePositions = {};
+  try {
+    bubblePositions = JSON.parse(localStorage.getItem(LS_POS_KEY) || "{}") || {};
+  } catch {
+    bubblePositions = {};
+  }
+
+  function saveBubblePos(dragKey, leftPct, topPct) {
+    bubblePositions[dragKey] = { left: leftPct, top: topPct };
+    try {
+      localStorage.setItem(LS_POS_KEY, JSON.stringify(bubblePositions));
+    } catch {}
+  }
+
+  function clearBubblePos(dragKey) {
+    delete bubblePositions[dragKey];
+    try {
+      localStorage.setItem(LS_POS_KEY, JSON.stringify(bubblePositions));
+    } catch {}
+  }
+
+  function posStyleAttr(dragKey) {
+    const pos = bubblePositions[dragKey];
+    if (!pos) return "";
+    return `style="left:${pos.left}%;top:${pos.top}%;right:auto;bottom:auto;"`;
+  }
 
   let state = {
     worldId: "avengers",
@@ -51,6 +79,7 @@
     aiModelSelect: document.getElementById("aiModelSelect"),
     apiKeyInput: document.getElementById("apiKeyInput"),
     apiKeyLink: document.getElementById("apiKeyLink"),
+    toggleKeyBtn: document.getElementById("toggleKeyBtn"),
     paintBookBtn: document.getElementById("paintBookBtn"),
     aiProgressWrap: document.getElementById("aiProgressWrap"),
     aiProgressFill: document.getElementById("aiProgressFill"),
@@ -162,7 +191,11 @@
       showError("");
     });
     els.apiKeyInput.addEventListener("input", () => {
-      const val = els.apiKeyInput.value.trim();
+      const val = els.apiKeyInput.value.trim()
+        .replace(/^["'`]+|["'`]+$/g, "").trim()
+        .replace(/^authorization\s*:\s*/i, "").trim()
+        .replace(/^bearer\s+/i, "").trim()
+        .replace(/^["'`]+|["'`]+$/g, "").trim();
       if (isKieModel(state.aiModel)) {
         state.kieApiKey = val;
         localStorage.setItem(LS_KIE_KEY, val);
@@ -172,6 +205,14 @@
       }
       showError("");
     });
+
+    if (els.toggleKeyBtn) {
+      els.toggleKeyBtn.addEventListener("click", () => {
+        const isPwd = els.apiKeyInput.type === "password";
+        els.apiKeyInput.type = isPwd ? "text" : "password";
+        els.toggleKeyBtn.textContent = isPwd ? "🙈" : "👁️";
+      });
+    }
 
     els.paintBookBtn.addEventListener("click", () => {
       if (paintingAll) {
@@ -252,6 +293,91 @@
       };
       reader.readAsDataURL(file);
     });
+
+    // Smooth Drag-and-Drop for Speech Bubbles, Captions, and Inset Field Notes!
+    let dragCtx = null;
+
+    els.bookPreview.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const target = e.target.closest(".bub, .cap-box, .mc-inset-notes");
+      if (!target) return;
+      // In Edit Text mode, allow dragging via speaker badge (.spk), otherwise let user select/edit text
+      if (state.editMode && !e.target.closest(".spk")) return;
+
+      const panel = target.closest(".art-slot");
+      if (!panel) return;
+
+      e.preventDefault();
+      const panelRect = panel.getBoundingClientRect();
+      const elRect = target.getBoundingClientRect();
+
+      dragCtx = {
+        el: target,
+        panel,
+        panelRect,
+        elWidth: elRect.width,
+        elHeight: elRect.height,
+        offsetX: e.clientX - elRect.left,
+        offsetY: e.clientY - elRect.top,
+        dragKey: target.dataset.dragKey || "",
+        moved: false,
+      };
+      target.classList.add("is-dragging");
+      if (target.setPointerCapture) {
+        try { target.setPointerCapture(e.pointerId); } catch {}
+      }
+    });
+
+    els.bookPreview.addEventListener("pointermove", (e) => {
+      if (!dragCtx) return;
+      const { el, panelRect, elWidth, elHeight, offsetX, offsetY } = dragCtx;
+      dragCtx.moved = true;
+
+      let pxLeft = e.clientX - panelRect.left - offsetX;
+      let pxTop = e.clientY - panelRect.top - offsetY;
+
+      // Clamp smoothly inside the panel so bubbles never disappear off-edge
+      pxLeft = Math.max(0, Math.min(panelRect.width - elWidth, pxLeft));
+      pxTop = Math.max(0, Math.min(panelRect.height - elHeight, pxTop));
+
+      const leftPct = Number(((pxLeft / panelRect.width) * 100).toFixed(2));
+      const topPct = Number(((pxTop / panelRect.height) * 100).toFixed(2));
+
+      el.style.left = `${leftPct}%`;
+      el.style.top = `${topPct}%`;
+      el.style.right = "auto";
+      el.style.bottom = "auto";
+      dragCtx.lastLeft = leftPct;
+      dragCtx.lastTop = topPct;
+    });
+
+    function finishDrag(e) {
+      if (!dragCtx) return;
+      const { el, dragKey, moved, lastLeft, lastTop } = dragCtx;
+      el.classList.remove("is-dragging");
+      if (el.releasePointerCapture && e && e.pointerId !== undefined) {
+        try { el.releasePointerCapture(e.pointerId); } catch {}
+      }
+      if (moved && dragKey && lastLeft !== undefined && lastTop !== undefined) {
+        saveBubblePos(dragKey, lastLeft, lastTop);
+      }
+      dragCtx = null;
+    }
+
+    els.bookPreview.addEventListener("pointerup", finishDrag);
+    els.bookPreview.addEventListener("pointercancel", finishDrag);
+
+    // Double-click any moved bubble/caption (outside Edit Text mode) to snap back to default position
+    els.bookPreview.addEventListener("dblclick", (e) => {
+      if (state.editMode) return;
+      const target = e.target.closest(".bub, .cap-box, .mc-inset-notes");
+      if (!target || !target.dataset.dragKey) return;
+      clearBubblePos(target.dataset.dragKey);
+      target.style.left = "";
+      target.style.top = "";
+      target.style.right = "";
+      target.style.bottom = "";
+    });
   }
 
   function syncChipClasses() {
@@ -288,12 +414,16 @@
   function renderPanelInner(slot, panel, w, h, editAttr) {
     const fallbackSvg = renderSceneSvg(panel.scene, slot.worldId, panel.chars, w, h);
     const artHtml = artLayerHtml(slot, fallbackSvg);
-    const bHtml = panel.bubbles.map((b, idx) => `
-      <div class="bub ${idx === 0 ? "b-left" : "b-right"}" ${editAttr}>
+    const capKey = `${slot.slotKey}__cap`;
+    const bHtml = panel.bubbles.map((b, idx) => {
+      const bKey = `${slot.slotKey}__b${idx}`;
+      return `
+      <div class="bub ${idx === 0 ? "b-left" : "b-right"}" data-drag-key="${bKey}" ${posStyleAttr(bKey)} title="Drag to move • Double-click to reset" ${editAttr}>
         <div class="spk" style="background:${b.color};">${b.speaker}</div>
         <div>${fmtPop(b.text)}</div>
-      </div>`).join("");
-    return `<div class="art-media" style="width:100%;height:100%;">${artHtml}</div><div class="cap-box" ${editAttr}>${panel.caption}</div>${bHtml}${panelToolsHtml(slot.slotId)}`;
+      </div>`;
+    }).join("");
+    return `<div class="art-media" style="width:100%;height:100%;">${artHtml}</div><div class="cap-box" data-drag-key="${capKey}" ${posStyleAttr(capKey)} title="Drag to move • Double-click to reset" ${editAttr}>${panel.caption}</div>${bHtml}${panelToolsHtml(slot.slotId)}`;
   }
 
   function applyImageToDom(slotId, dataUrl) {
@@ -504,7 +634,7 @@
             <div class="mc-bot">
               <div class="mc-panel art-slot" data-art-slot="${s3.slotId}">
                 <div class="art-media" style="width:100%;height:100%;">${artLayerHtml(s3, botFallback)}</div>
-                <div class="mc-inset-notes" ${editAttr}>
+                <div class="mc-inset-notes" data-drag-key="${s3.slotKey}__notes" ${posStyleAttr(`${s3.slotKey}__notes`)} title="Drag to move • Double-click to reset" ${editAttr}>
                   <strong>🛡️ ${pg.fieldNotes.title}</strong><br/>
                   • ${pg.fieldNotes.facts[0]}<br/>
                   • ${pg.fieldNotes.facts[1]}
@@ -617,7 +747,7 @@
       <div><strong>Pages:</strong> ${book.totalPages} Printable A4 Sheets (${currentSlots.length} art panels)</div>
       <div><strong>Topics Embedded:</strong> ${book.topics.length} selected</div>
       <div><strong>Word Count:</strong> ~${wordCount.toLocaleString()} words (~${estMin} mins)</div>
-      <div><strong>PDF Tip:</strong> Click <strong>Print / Save A4 PDF</strong> → enable <em>Background graphics</em>!</div>
+      <div><strong>Tip:</strong> Drag any speech bubble or caption to reposition it (double-click to reset). Click <strong>Print / Save A4 PDF</strong> when ready!</div>
     `;
 
     hydrateCachedImages();
