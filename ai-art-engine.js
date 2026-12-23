@@ -34,7 +34,11 @@ window.STORYFORGE_AI = (function () {
         "assets/gallery/avengers_victory.jpg",
       ],
     },
-    ananse: { cover: null, scenes: {}, all: [] },
+    ananse: {
+      cover: "assets/gallery/ananse_cover.jpg",
+      scenes: {},
+      all: [],
+    },
     mario: { cover: null, scenes: {}, all: [] },
   };
 
@@ -309,6 +313,7 @@ window.STORYFORGE_AI = (function () {
         }
         const imageUrl =
           (parsed && Array.isArray(parsed.resultUrls) && parsed.resultUrls[0]) ||
+          (d.response && Array.isArray(d.response.resultUrls) && d.response.resultUrls[0]) ||
           (parsed && Array.isArray(parsed.images) && (parsed.images[0]?.url || parsed.images[0])) ||
           (parsed && parsed.url) ||
           (Array.isArray(d.resultUrls) && d.resultUrls[0]) ||
