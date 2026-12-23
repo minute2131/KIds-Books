@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StoryForge Studio — Printable A4 Comic & Chapter Book Generator</title>
+  <title>StoryForge Studio — Printable A4 Realistic AI Comic & Chapter Book Generator</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,7 +14,7 @@
         <div class="brand-badge">SF</div>
         <div>
           <h1>StoryForge Studio</h1>
-          <p>Printable A4 Comic &amp; Book Generator</p>
+          <p>Realistic AI Comic &amp; A4 PDF Generator</p>
         </div>
       </div>
 
@@ -62,6 +62,49 @@
         </div>
       </div>
 
+      <!-- 6. REALISTIC AI ARTWORK ENGINE -->
+      <div class="ctrl-group ai-card">
+        <div class="ctrl-label">
+          <span>6. Realistic AI Artwork</span>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="key-link">Get Gemini Key ↗</a>
+        </div>
+
+        <div class="btn-row-2" style="margin-bottom:7px;">
+          <select id="artModeSelect" title="Art Source Mode">
+            <option value="realistic" selected>Realistic AI + Gallery</option>
+            <option value="vector">Vector Comic Only</option>
+          </select>
+          <select id="artStyleSelect" title="AI Realism Style">
+            <option value="cinematic_comic" selected>Painted Comic</option>
+            <option value="photorealistic">Photorealistic Film</option>
+            <option value="pixar_3d">3D Animated Movie</option>
+            <option value="storybook_oil">Storybook Oil Art</option>
+          </select>
+        </div>
+
+        <select id="aiModelSelect" style="margin-bottom:7px;" title="Gemini Image Model">
+          <option value="gemini-3.1-flash-lite-image" selected>Nano Banana 2 Lite (Fast • Recommended)</option>
+          <option value="gemini-nano-banana-2.1">Nano Banana 2.1 (High Detail)</option>
+          <option value="gemini-nano-banana-3">Nano Banana 3 (Ultra Realism • Paid)</option>
+        </select>
+
+        <input type="password" id="geminiKeyInput" placeholder="Paste Gemini API key (saved locally only)..." autocomplete="off" />
+        <div class="ai-hint">🔒 Key stays only in your browser. Hover any panel to <strong>🎨 AI Paint</strong> or <strong>📁 Upload</strong>!</div>
+
+        <button class="btn btn-ai" id="paintBookBtn" style="margin-top:8px; width:100%;">🎨 Generate Realistic AI Art for Book</button>
+
+        <div class="ai-progress-wrap" id="aiProgressWrap" style="display:none;">
+          <div class="ai-progress-bar"><div class="ai-progress-fill" id="aiProgressFill"></div></div>
+          <div class="ai-status" id="aiStatusText">Ready...</div>
+        </div>
+        <div class="ai-error" id="aiErrorText" style="display:none;"></div>
+
+        <div class="ai-footer-row">
+          <span id="cacheCountLabel">Saved AI Panels: 0</span>
+          <button type="button" class="link-btn" id="clearCacheBtn">🗑️ Clear Cache</button>
+        </div>
+      </div>
+
       <div class="ctrl-group">
         <label class="toggle-row">
           <span>Pure Story Mode (hide the word "science")</span>
@@ -85,8 +128,12 @@
     <main class="workspace" id="bookPreview"></main>
   </div>
 
+  <!-- Hidden file picker for per-panel custom image upload -->
+  <input type="file" id="panelUploadInput" accept="image/*" style="display:none;" />
+
   <script src="story-engine.js"></script>
   <script src="art-renderer.js"></script>
+  <script src="ai-art-engine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

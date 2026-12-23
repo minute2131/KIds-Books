@@ -1,8 +1,11 @@
-// StoryForge Interactive Studio Controller & Live A4 PDF Renderer
+// StoryForge Interactive Studio Controller, Realistic AI Art Orchestrator & Live A4 PDF Renderer
 
 (function () {
   const { WORLDS, STORYLINES, TOPICS, generateBook } = window.STORYFORGE_DATA;
   const { renderSceneSvg } = window.STORYFORGE_ART;
+  const AI = window.STORYFORGE_AI;
+
+  const LS_KEY = "storyforge_gemini_api_key_v1";
 
   let state = {
     worldId: "avengers",
@@ -14,7 +17,17 @@
     pureStoryMode: true,
     seed: 1,
     editMode: false,
+    artMode: "realistic",
+    artStyle: "cinematic_comic",
+    aiModel: "gemini-3.1-flash-lite-image",
+    apiKey: localStorage.getItem(LS_KEY) || "",
   };
+
+  let currentBook = null;
+  let currentSlots = []; // metadata for every paintable art slot in currentBook
+  let paintingAll = false;
+  let stopRequested = false;
+  let pendingUploadSlot = null;
 
   const els = {
     worldGrid: document.getElementById("worldGrid"),
@@ -24,20 +37,52 @@
     formatSelect: document.getElementById("formatSelect"),
     pageCountSelect: document.getElementById("pageCountSelect"),
     pureStoryToggle: document.getElementById("pureStoryToggle"),
+    artModeSelect: document.getElementById("artModeSelect"),
+    artStyleSelect: document.getElementById("artStyleSelect"),
+    aiModelSelect: document.getElementById("aiModelSelect"),
+    geminiKeyInput: document.getElementById("geminiKeyInput"),
+    paintBookBtn: document.getElementById("paintBookBtn"),
+    aiProgressWrap: document.getElementById("aiProgressWrap"),
+    aiProgressFill: document.getElementById("aiProgressFill"),
+    aiStatusText: document.getElementById("aiStatusText"),
+    aiErrorText: document.getElementById("aiErrorText"),
+    cacheCountLabel: document.getElementById("cacheCountLabel"),
+    clearCacheBtn: document.getElementById("clearCacheBtn"),
     generateBtn: document.getElementById("generateBtn"),
     printPdfBtn: document.getElementById("printPdfBtn"),
     surpriseBtn: document.getElementById("surpriseBtn"),
     editModeBtn: document.getElementById("editModeBtn"),
     statsBar: document.getElementById("statsBar"),
     bookPreview: document.getElementById("bookPreview"),
+    panelUploadInput: document.getElementById("panelUploadInput"),
   };
 
   function fmtPop(txt) {
     return txt.replace(/\*\*(.*?)\*\*/g, '<span class="pop">$1</span>');
   }
 
+  function makeSlotKey(slotId) {
+    return `${state.worldId}__${state.storylineId}__${state.format}__s${state.seed}__${slotId}`;
+  }
+
+  function showError(msg) {
+    if (!msg) {
+      els.aiErrorText.style.display = "none";
+      els.aiErrorText.textContent = "";
+    } else {
+      els.aiErrorText.style.display = "block";
+      els.aiErrorText.textContent = msg;
+    }
+  }
+
+  async function refreshCacheCounter() {
+    const n = await AI.cacheCount();
+    els.cacheCountLabel.textContent = `Saved AI Panels: ${n}`;
+  }
+
   function initControls() {
-    // Storylines
+    els.geminiKeyInput.value = state.apiKey;
+
     STORYLINES.forEach((s) => {
       const opt = document.createElement("option");
       opt.value = s.id;
@@ -45,7 +90,6 @@
       els.storylineSelect.appendChild(opt);
     });
 
-    // Topic chips
     TOPICS.forEach((t) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -66,16 +110,12 @@
       els.topicChips.appendChild(btn);
     });
 
-    // World buttons
     els.worldGrid.querySelectorAll(".world-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.worldId = b.dataset.world;
         els.worldGrid.querySelectorAll(".world-btn").forEach((x) => x.classList.toggle("active", x === b));
-        // Smart default topic presets per world!
         if (state.worldId === "mario") {
           state.topicIds = ["matter", "watercycle", "sound", "electricity", "digestion", "habitats"];
-        } else if (state.worldId === "ananse") {
-          state.topicIds = ["forces", "magnets", "rocks", "light", "plants", "body"];
         } else {
           state.topicIds = ["forces", "magnets", "rocks", "light", "plants", "body"];
         }
@@ -89,6 +129,30 @@
     els.formatSelect.addEventListener("change", () => { state.format = els.formatSelect.value; renderBook(); });
     els.pageCountSelect.addEventListener("change", () => { state.pageCount = Number(els.pageCountSelect.value); renderBook(); });
     els.pureStoryToggle.addEventListener("change", () => { state.pureStoryMode = els.pureStoryToggle.checked; renderBook(); });
+
+    els.artModeSelect.addEventListener("change", () => { state.artMode = els.artModeSelect.value; renderBook(); });
+    els.artStyleSelect.addEventListener("change", () => { state.artStyle = els.artStyleSelect.value; });
+    els.aiModelSelect.addEventListener("change", () => { state.aiModel = els.aiModelSelect.value; });
+    els.geminiKeyInput.addEventListener("input", () => {
+      state.apiKey = els.geminiKeyInput.value.trim();
+      localStorage.setItem(LS_KEY, state.apiKey);
+      showError("");
+    });
+
+    els.paintBookBtn.addEventListener("click", () => {
+      if (paintingAll) {
+        stopRequested = true;
+        els.aiStatusText.textContent = "Stopping after current panel...";
+        return;
+      }
+      paintWholeBook();
+    });
+
+    els.clearCacheBtn.addEventListener("click", async () => {
+      await AI.cacheClearAll();
+      await refreshCacheCounter();
+      renderBook();
+    });
 
     els.generateBtn.addEventListener("click", () => {
       state.seed += 1;
@@ -119,6 +183,41 @@
     els.printPdfBtn.addEventListener("click", () => {
       window.print();
     });
+
+    // Delegate click events for per-panel "AI Paint" and "Upload" buttons
+    els.bookPreview.addEventListener("click", (e) => {
+      const paintBtn = e.target.closest(".pt-btn.paint");
+      if (paintBtn) {
+        e.stopPropagation();
+        const slotId = paintBtn.dataset.slotId;
+        const slot = currentSlots.find((s) => s.slotId === slotId);
+        if (slot) paintSingleSlot(slot);
+        return;
+      }
+      const upBtn = e.target.closest(".pt-btn.upload");
+      if (upBtn) {
+        e.stopPropagation();
+        const slotId = upBtn.dataset.slotId;
+        pendingUploadSlot = currentSlots.find((s) => s.slotId === slotId) || null;
+        if (pendingUploadSlot) {
+          els.panelUploadInput.value = "";
+          els.panelUploadInput.click();
+        }
+      }
+    });
+
+    els.panelUploadInput.addEventListener("change", () => {
+      const file = els.panelUploadInput.files && els.panelUploadInput.files[0];
+      if (!file || !pendingUploadSlot) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = reader.result;
+        await AI.cacheSet(pendingUploadSlot.slotKey, dataUrl);
+        applyImageToDom(pendingUploadSlot.slotId, dataUrl);
+        await refreshCacheCounter();
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   function syncChipClasses() {
@@ -127,26 +226,189 @@
     });
   }
 
-  function renderPanelInner(panel, worldId, w, h, editAttr) {
-    const svg = renderSceneSvg(panel.scene, worldId, panel.chars, w, h);
+  function registerSlot(meta) {
+    const slotKey = makeSlotKey(meta.slotId);
+    const full = { ...meta, slotKey };
+    currentSlots.push(full);
+    return full;
+  }
+
+  function panelToolsHtml(slotId) {
+    return `
+      <div class="panel-tools">
+        <button type="button" class="pt-btn paint" data-slot-id="${slotId}" title="Generate realistic AI artwork for this panel">🎨 AI Paint</button>
+        <button type="button" class="pt-btn upload" data-slot-id="${slotId}" title="Upload a custom image for this panel">📁 Upload</button>
+      </div>`;
+  }
+
+  function artLayerHtml(slot, fallbackSvg) {
+    if (state.artMode === "realistic") {
+      const bundled = AI.getBundledArt(slot.worldId, slot.scene, slot.galleryIdx || 0, slot.isCover);
+      if (bundled) {
+        return `<img class="real-art" src="${bundled}" alt="Scene Artwork" />`;
+      }
+    }
+    return fallbackSvg;
+  }
+
+  function renderPanelInner(slot, panel, w, h, editAttr) {
+    const fallbackSvg = renderSceneSvg(panel.scene, slot.worldId, panel.chars, w, h);
+    const artHtml = artLayerHtml(slot, fallbackSvg);
     const bHtml = panel.bubbles.map((b, idx) => `
       <div class="bub ${idx === 0 ? "b-left" : "b-right"}" ${editAttr}>
         <div class="spk" style="background:${b.color};">${b.speaker}</div>
         <div>${fmtPop(b.text)}</div>
       </div>`).join("");
-    return `${svg}<div class="cap-box" ${editAttr}>${panel.caption}</div>${bHtml}`;
+    return `<div class="art-media" style="width:100%;height:100%;">${artHtml}</div><div class="cap-box" ${editAttr}>${panel.caption}</div>${bHtml}${panelToolsHtml(slot.slotId)}`;
+  }
+
+  function applyImageToDom(slotId, dataUrl) {
+    const el = els.bookPreview.querySelector(`[data-art-slot="${slotId}"] .art-media`);
+    if (!el) return;
+    el.innerHTML = `<img class="real-art" src="${dataUrl}" alt="AI Realistic Artwork" />`;
+  }
+
+  function setSlotLoading(slotId, isLoading, label) {
+    const host = els.bookPreview.querySelector(`[data-art-slot="${slotId}"]`);
+    if (!host) return;
+    const existing = host.querySelector(".painting-overlay");
+    if (existing) existing.remove();
+    if (isLoading) {
+      const div = document.createElement("div");
+      div.className = "painting-overlay";
+      div.innerHTML = `<div class="spinner"></div><div>${label || "Painting realistic AI art..."}</div>`;
+      host.appendChild(div);
+    }
+  }
+
+  async function hydrateCachedImages() {
+    if (state.artMode !== "realistic") return;
+    for (const slot of currentSlots) {
+      const cached = await AI.cacheGet(slot.slotKey);
+      if (cached) {
+        applyImageToDom(slot.slotId, cached);
+      }
+    }
+  }
+
+  async function paintSingleSlot(slot) {
+    showError("");
+    if (state.artMode !== "realistic") {
+      state.artMode = "realistic";
+      els.artModeSelect.value = "realistic";
+    }
+    setSlotLoading(slot.slotId, true, "Painting realistic AI art...");
+    try {
+      const prompt = AI.buildPrompt({
+        worldId: slot.worldId,
+        scene: slot.scene,
+        chars: slot.chars,
+        caption: slot.caption,
+        contextText: slot.contextText,
+        styleId: state.artStyle,
+        isCover: slot.isCover,
+        title: currentBook ? currentBook.title : "",
+      });
+      const dataUrl = await AI.generateGeminiImage({
+        apiKey: state.apiKey,
+        model: state.aiModel,
+        prompt,
+        aspectRatio: slot.aspectRatio,
+      });
+      await AI.cacheSet(slot.slotKey, dataUrl);
+      applyImageToDom(slot.slotId, dataUrl);
+      await refreshCacheCounter();
+      return true;
+    } catch (err) {
+      showError(err.message || "Could not generate image.");
+      return false;
+    } finally {
+      setSlotLoading(slot.slotId, false);
+    }
+  }
+
+  async function paintWholeBook() {
+    showError("");
+    if (!state.apiKey) {
+      showError("Paste your Gemini API key above first (free from aistudio.google.com/apikey) to generate brand-new realistic artwork for every panel!");
+      els.geminiKeyInput.focus();
+      return;
+    }
+    if (state.artMode !== "realistic") {
+      state.artMode = "realistic";
+      els.artModeSelect.value = "realistic";
+      renderBook();
+    }
+
+    paintingAll = true;
+    stopRequested = false;
+    els.paintBookBtn.classList.add("running");
+    els.paintBookBtn.textContent = "⏹ Stop Painting";
+    els.aiProgressWrap.style.display = "block";
+
+    const total = currentSlots.length;
+    let done = 0;
+    let paintedNow = 0;
+
+    for (const slot of currentSlots) {
+      if (stopRequested) break;
+      const pct = Math.round((done / total) * 100);
+      els.aiProgressFill.style.width = `${pct}%`;
+
+      // Skip already-cached panels so resuming never wastes API calls!
+      const existing = await AI.cacheGet(slot.slotKey);
+      if (existing) {
+        applyImageToDom(slot.slotId, existing);
+        done += 1;
+        els.aiStatusText.textContent = `Loaded cached panel ${done} of ${total}...`;
+        continue;
+      }
+
+      els.aiStatusText.textContent = `Painting ${slot.label} (${done + 1} of ${total})...`;
+      const ok = await paintSingleSlot(slot);
+      if (!ok) {
+        break;
+      }
+      paintedNow += 1;
+      done += 1;
+      els.aiProgressFill.style.width = `${Math.round((done / total) * 100)}%`;
+    }
+
+    paintingAll = false;
+    els.paintBookBtn.classList.remove("running");
+    els.paintBookBtn.textContent = "🎨 Generate Realistic AI Art for Book";
+    if (!stopRequested && done === total) {
+      els.aiStatusText.textContent = `✅ Done! All ${total} realistic AI artworks ready for A4 PDF printing!`;
+    } else if (stopRequested) {
+      els.aiStatusText.textContent = `Paused after painting ${paintedNow} panel(s). Click again to resume!`;
+    }
+    await refreshCacheCounter();
   }
 
   function renderBook() {
     const book = generateBook(state);
+    currentBook = book;
+    currentSlots = [];
     const editAttr = state.editMode ? 'contenteditable="true"' : "";
     const pagesHtml = [];
+    let galleryCounter = state.seed;
 
     // 1. COVER PAGE
     const coverChars = book.world.heroes.slice(0, 3).map((h) => h.id);
-    const coverArtHtml = book.world.id === "avengers"
-      ? `<img src="assets/avengers_cover.jpg" onerror="this.outerHTML = window.STORYFORGE_ART.renderSceneSvg('celebration','avengers',['ironman','cap','hulk'],700,820)" alt="Cover Art" />`
-      : renderSceneSvg(book.world.id === "ananse" ? "market" : "celebration", book.world.id, coverChars, 700, 820);
+    const coverSlot = registerSlot({
+      slotId: "cover",
+      label: "Cover Art",
+      worldId: book.world.id,
+      scene: book.world.id === "ananse" ? "market" : "celebration",
+      chars: coverChars,
+      caption: book.title,
+      contextText: book.coverBlurb,
+      aspectRatio: "3:4",
+      isCover: true,
+      galleryIdx: 0,
+    });
+    const coverFallback = renderSceneSvg(coverSlot.scene, book.world.id, coverChars, 700, 820);
+    const coverArtHtml = artLayerHtml(coverSlot, coverFallback);
 
     pagesHtml.push(`
       <section class="a4-page cover-sheet">
@@ -155,26 +417,57 @@
           <h2 ${editAttr}>${book.title}</h2>
           <p ${editAttr}>${book.subtitle}</p>
         </div>
-        <div class="cov-art">${coverArtHtml}</div>
+        <div class="cov-art art-slot" data-art-slot="${coverSlot.slotId}">
+          <div class="art-media" style="width:100%;height:100%;">${coverArtHtml}</div>
+          ${panelToolsHtml(coverSlot.slotId)}
+        </div>
         <div class="cov-blurb">
           <div class="bhead" ${editAttr}>★ SPECIAL ADVENTURE FOR ${book.readerName.toUpperCase()}!</div>
           <div ${editAttr}>${book.coverBlurb}</div>
         </div>
       </section>`);
 
-    // 2. INTERIOR STORY PAGES (3 Distinct Printable Styles!)
+    // 2. INTERIOR STORY PAGES
     book.pages.forEach((pg) => {
       if (state.format === "modern") {
+        const s0 = registerSlot({
+          slotId: `p${pg.pageNum}_0`, label: `Page ${pg.pageNum} Top`,
+          worldId: book.world.id, scene: pg.panels[0].scene, chars: pg.panels[0].chars,
+          caption: pg.panels[0].caption, contextText: pg.panels[0].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "16:9", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const s1 = registerSlot({
+          slotId: `p${pg.pageNum}_1`, label: `Page ${pg.pageNum} Left`,
+          worldId: book.world.id, scene: pg.panels[1].scene, chars: pg.panels[1].chars,
+          caption: pg.panels[1].caption, contextText: pg.panels[1].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "4:3", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const s2 = registerSlot({
+          slotId: `p${pg.pageNum}_2`, label: `Page ${pg.pageNum} Right`,
+          worldId: book.world.id, scene: pg.panels[2].scene, chars: pg.panels[2].chars,
+          caption: pg.panels[2].caption, contextText: pg.panels[2].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "4:3", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const s3 = registerSlot({
+          slotId: `p${pg.pageNum}_3`, label: `Page ${pg.pageNum} Finale`,
+          worldId: book.world.id, scene: pg.sceneType, chars: pg.panels[0].chars,
+          caption: pg.fieldNotes.title, contextText: pg.fieldNotes.facts.join(" "),
+          aspectRatio: "16:9", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const botFallback = renderSceneSvg(pg.sceneType, book.world.id, pg.panels[0].chars, 840, 420);
+
         pagesHtml.push(`
           <section class="a4-page modern-comic">
-            <div class="mc-top"><div class="mc-panel">${renderPanelInner(pg.panels[0], book.world.id, 840, 360, editAttr)}</div></div>
+            <div class="mc-top">
+              <div class="mc-panel art-slot" data-art-slot="${s0.slotId}">${renderPanelInner(s0, pg.panels[0], 840, 360, editAttr)}</div>
+            </div>
             <div class="mc-mid">
-              <div class="mc-panel">${renderPanelInner(pg.panels[1], book.world.id, 420, 380, editAttr)}</div>
-              <div class="mc-panel">${renderPanelInner(pg.panels[2], book.world.id, 420, 380, editAttr)}</div>
+              <div class="mc-panel art-slot" data-art-slot="${s1.slotId}">${renderPanelInner(s1, pg.panels[1], 420, 380, editAttr)}</div>
+              <div class="mc-panel art-slot" data-art-slot="${s2.slotId}">${renderPanelInner(s2, pg.panels[2], 420, 380, editAttr)}</div>
             </div>
             <div class="mc-bot">
-              <div class="mc-panel">
-                ${renderSceneSvg(pg.sceneType, book.world.id, pg.panels[0].chars, 840, 420)}
+              <div class="mc-panel art-slot" data-art-slot="${s3.slotId}">
+                <div class="art-media" style="width:100%;height:100%;">${artLayerHtml(s3, botFallback)}</div>
                 <div class="mc-inset-notes" ${editAttr}>
                   <strong>🛡️ ${pg.fieldNotes.title}</strong><br/>
                   • ${pg.fieldNotes.facts[0]}<br/>
@@ -182,33 +475,64 @@
                 </div>
                 <div class="mc-pg">PAGE ${pg.pageNum}</div>
                 <div class="mc-next">${pg.nextLabel}</div>
+                ${panelToolsHtml(s3.slotId)}
               </div>
             </div>
           </section>`);
       } else if (state.format === "classic") {
+        const s0 = registerSlot({
+          slotId: `p${pg.pageNum}_0`, label: `Page ${pg.pageNum} Top`,
+          worldId: book.world.id, scene: pg.panels[0].scene, chars: pg.panels[0].chars,
+          caption: pg.panels[0].caption, contextText: pg.panels[0].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "16:9", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const s1 = registerSlot({
+          slotId: `p${pg.pageNum}_1`, label: `Page ${pg.pageNum} Left`,
+          worldId: book.world.id, scene: pg.panels[1].scene, chars: pg.panels[1].chars,
+          caption: pg.panels[1].caption, contextText: pg.panels[1].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "4:3", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const s2 = registerSlot({
+          slotId: `p${pg.pageNum}_2`, label: `Page ${pg.pageNum} Right`,
+          worldId: book.world.id, scene: pg.panels[2].scene, chars: pg.panels[2].chars,
+          caption: pg.panels[2].caption, contextText: pg.panels[2].bubbles.map((b) => b.text).join(" "),
+          aspectRatio: "4:3", isCover: false, galleryIdx: galleryCounter++,
+        });
+
         pagesHtml.push(`
           <section class="a4-page classic-comic">
             <div class="cc-hdr">
               <h3 ${editAttr}>CH.${pg.chapterNum}: ${pg.chapterTitle}</h3>
               <span>PAGE ${pg.pageNum}</span>
             </div>
-            <div class="cc-panel cc-top">${renderPanelInner(pg.panels[0], book.world.id, 840, 340, editAttr)}</div>
+            <div class="cc-panel cc-top art-slot" data-art-slot="${s0.slotId}">${renderPanelInner(s0, pg.panels[0], 840, 340, editAttr)}</div>
             <div class="cc-mid">
-              <div class="cc-panel">${renderPanelInner(pg.panels[1], book.world.id, 420, 360, editAttr)}</div>
-              <div class="cc-panel">${renderPanelInner(pg.panels[2], book.world.id, 420, 360, editAttr)}</div>
+              <div class="cc-panel art-slot" data-art-slot="${s1.slotId}">${renderPanelInner(s1, pg.panels[1], 420, 360, editAttr)}</div>
+              <div class="cc-panel art-slot" data-art-slot="${s2.slotId}">${renderPanelInner(s2, pg.panels[2], 420, 360, editAttr)}</div>
             </div>
             <div class="cc-notes" ${editAttr}>
               <strong>★ ${pg.fieldNotes.title}:</strong> ${pg.fieldNotes.facts[0]} ${pg.fieldNotes.facts[1]}
             </div>
           </section>`);
       } else {
-        // 8+ ILLUSTRATED CHILDREN'S CHAPTER BOOK
+        // 8+ ILLUSTRATED CHILDREN'S CHAPTER BOOK (1 glorious wide illustration per chapter = super fast to paint all realistic!)
+        const sCh = registerSlot({
+          slotId: `ch${pg.chapterNum}`, label: `Chapter ${pg.chapterNum} Illustration`,
+          worldId: book.world.id, scene: pg.sceneType, chars: pg.panels[0].chars,
+          caption: pg.chapterTitle, contextText: pg.prose.slice(0, 2).join(" "),
+          aspectRatio: "16:9", isCover: false, galleryIdx: galleryCounter++,
+        });
+        const chFallback = renderSceneSvg(pg.sceneType, book.world.id, pg.panels[0].chars, 800, 340);
+
         pagesHtml.push(`
           <section class="a4-page chapter-book">
             <div class="cb-running">${book.title}  •  PAGE ${pg.pageNum}</div>
             <div class="cb-chnum" style="color:${book.world.accent};">— CHAPTER ${pg.chapterNum} —</div>
             <h3 class="cb-title" ${editAttr}>${pg.chapterTitle}</h3>
-            <div class="cb-art">${renderSceneSvg(pg.sceneType, book.world.id, pg.panels[0].chars, 800, 340)}</div>
+            <div class="cb-art art-slot" data-art-slot="${sCh.slotId}">
+              <div class="art-media" style="width:100%;height:100%;">${artLayerHtml(sCh, chFallback)}</div>
+              ${panelToolsHtml(sCh.slotId)}
+            </div>
             <div class="cb-prose">
               ${pg.prose.map((p) => `<p ${editAttr}>${p}</p>`).join("")}
             </div>
@@ -254,11 +578,14 @@
     const wordCount = els.bookPreview.innerText.trim().split(/\s+/).length;
     const estMin = Math.max(5, Math.round(wordCount / 105));
     els.statsBar.innerHTML = `
-      <div><strong>Pages:</strong> ${book.totalPages} Printable A4 Sheets</div>
+      <div><strong>Pages:</strong> ${book.totalPages} Printable A4 Sheets (${currentSlots.length} art panels)</div>
       <div><strong>Topics Embedded:</strong> ${book.topics.length} selected</div>
       <div><strong>Word Count:</strong> ~${wordCount.toLocaleString()} words (~${estMin} mins)</div>
-      <div><strong>Tip:</strong> Click <strong>Print / Save A4 PDF</strong> → choose <em>Save as PDF</em> on A4!</div>
+      <div><strong>PDF Tip:</strong> Click <strong>Print / Save A4 PDF</strong> → enable <em>Background graphics</em>!</div>
     `;
+
+    hydrateCachedImages();
+    refreshCacheCounter();
   }
 
   initControls();
